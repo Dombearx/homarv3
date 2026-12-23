@@ -6,7 +6,8 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y \
     nodejs \
     npm \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && npm install -g @cocal/google-calendar-mcp
 
 # Install poetry
 RUN pip install poetry==2.2.1
@@ -22,10 +23,12 @@ RUN poetry config virtualenvs.create false && \
 COPY main.py ./
 COPY src/ ./src/
 
-# copy credentials for google calendar mcp server
-COPY gcp-oauth.keys.json ./
-COPY mcp-google-calendar-token.json ./
+# Google Calendar credentials are mounted by docker-compose (not baked into the image), so a
+# refreshed token survives container re-creation.
 
+COPY entrypoint.sh /app/entrypoint.sh
+RUN chmod +x /app/entrypoint.sh
+ENTRYPOINT ["/app/entrypoint.sh"]
 
 # Run the application
 CMD ["poetry", "run", "python", "main.py"] 

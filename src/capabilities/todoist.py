@@ -39,7 +39,6 @@ todoist = Capability(
         "przypomnienia z terminem, odhaczanie i przeglądanie zadań."
     ),
     instructions=TODOIST_INSTRUCTIONS,
-    defer_loading=True,
 )
 
 

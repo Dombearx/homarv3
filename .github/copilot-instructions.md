@@ -37,13 +37,12 @@ This is a Python-based Discord bot named "Homar" (Polish-speaking home assistant
     - `image_generation_agent.py`: RPG image generation using RunPod
     - `prompts.py`: Prompt templates for agents
     - `consts.py`: Shared constants
-  - `delayed_message_scheduler.py`: Asyncio-based delayed message scheduling
+  - `scheduler.py`: Runs scheduled commands stored by `store.py` (SQLite)
   - `displayer/`: FastAPI service for displaying generated images
   - `grocy_mcp/`: Grocy MCP (Model Context Protocol) server implementation
   - `homar.py`: Main Homar agent definition with PydanticAI
   - `models/`: Pydantic models and schemas
 - `docs/`: Documentation files
-  - `DELAYED_MESSAGES.md`: Documentation for delayed message feature
 - `main.py`: Discord bot entry point and event loop
 - `pyproject.toml`: Poetry configuration and dependencies
 - `Dockerfile`: Docker configuration for containerized deployment

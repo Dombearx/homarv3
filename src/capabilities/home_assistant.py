@@ -93,7 +93,6 @@ home_assistant = Capability(
     ),
     instructions=HOME_ASSISTANT_INSTRUCTIONS,
     toolsets=[home_assistant_toolset],
-    defer_loading=True,
 )
 
 

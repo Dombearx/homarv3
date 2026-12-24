@@ -24,11 +24,7 @@ The following tools have `retries=3`:
 - `google_calendar_api`
 - `humblebundle_api`
 
-Delayed message tools have `retries=2`:
-- `send_delayed_message`
-- `send_scheduled_message`
-- `list_scheduled_messages`
-- `cancel_scheduled_message`
+Scheduling tools `schedule_once` and `schedule_recurring` have `retries=2`.
 
 ### 2. ModelRetry Exception
 

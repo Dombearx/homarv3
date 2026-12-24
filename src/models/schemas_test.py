@@ -20,8 +20,8 @@ class TestUserType:
 class TestGuestAllowedCapabilities:
     """Test that guests may only use Home Assistant."""
 
-    def test_only_home_assistant_allowed(self):
-        assert GUEST_ALLOWED_CAPABILITIES == {"home_assistant"}
+    def test_only_home_assistant_and_scheduling_allowed(self):
+        assert GUEST_ALLOWED_CAPABILITIES == {"home_assistant", "scheduling"}
 
 
 class TestGetUserTypeFromDiscordRoles:

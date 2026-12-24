@@ -1,9 +1,18 @@
 """Unit tests for main.py utility functions."""
 
-import pytest
+import contextlib
 from unittest.mock import Mock
 
-from main import _sanitize_thread_name, _get_actual_message, DELAYED_COMMAND_MARKER
+import discord
+import pytest
+from pydantic_ai import ModelResponse, TextPart
+
+import main
+
+from main import _message_content, _sanitize_thread_name
+from src.models.schemas import UserType
+from src.scheduler import DeliveryError
+from src.store import Job, Store
 
 
 class TestSanitizeThreadName:
@@ -60,55 +69,20 @@ class TestSanitizeThreadName:
 
 
 class TestGetActualMessage:
-    """Test the _get_actual_message function."""
+    """Test the _message_content function."""
 
-    def test_get_actual_message_regular(self):
+    def test_message_content_regular(self):
         """Test getting message content from regular message."""
         mock_message = Mock()
         mock_message.content = "Hello, world!"
         mock_message.attachments = []
 
-        result = _get_actual_message(mock_message, is_delayed_command=False)
+        result = _message_content(mock_message)
         assert isinstance(result, list)
         assert len(result) == 1
         assert result[0] == "Hello, world!"
 
-    def test_get_actual_message_delayed(self):
-        """Test getting message content from delayed command."""
-        mock_message = Mock()
-        mock_message.content = f"{DELAYED_COMMAND_MARKER} Turn off the lights"
-        mock_message.attachments = []
-
-        result = _get_actual_message(mock_message, is_delayed_command=True)
-        assert isinstance(result, list)
-        assert len(result) == 1
-        assert result[0] == "Turn off the lights"
-
-    def test_get_actual_message_delayed_with_extra_spaces(self):
-        """Test delayed message strips extra spaces."""
-        mock_message = Mock()
-        mock_message.content = f"{DELAYED_COMMAND_MARKER}   Turn off the lights   "
-        mock_message.attachments = []
-
-        result = _get_actual_message(mock_message, is_delayed_command=True)
-        assert isinstance(result, list)
-        assert len(result) == 1
-        assert result[0] == "Turn off the lights"
-
-    def test_get_actual_message_delayed_multiword(self):
-        """Test delayed message with complex content."""
-        mock_message = Mock()
-        mock_message.content = (
-            f"{DELAYED_COMMAND_MARKER} This is a complex message with many words"
-        )
-        mock_message.attachments = []
-
-        result = _get_actual_message(mock_message, is_delayed_command=True)
-        assert isinstance(result, list)
-        assert len(result) == 1
-        assert result[0] == "This is a complex message with many words"
-
-    def test_get_actual_message_with_image(self):
+    def test_message_content_with_image(self):
         """Test message with image attachment."""
         from pydantic_ai import ImageUrl
 
@@ -119,7 +93,7 @@ class TestGetActualMessage:
         mock_attachment.url = "https://example.com/image.png"
         mock_message.attachments = [mock_attachment]
 
-        result = _get_actual_message(mock_message, is_delayed_command=False)
+        result = _message_content(mock_message)
 
         assert isinstance(result, list)
         assert len(result) == 2
@@ -127,7 +101,7 @@ class TestGetActualMessage:
         assert isinstance(result[1], ImageUrl)
         assert result[1].url == "https://example.com/image.png"
 
-    def test_get_actual_message_image_only(self):
+    def test_message_content_image_only(self):
         """Test message with only image, no text."""
         from pydantic_ai import ImageUrl
 
@@ -138,14 +112,14 @@ class TestGetActualMessage:
         mock_attachment.url = "https://example.com/photo.jpg"
         mock_message.attachments = [mock_attachment]
 
-        result = _get_actual_message(mock_message, is_delayed_command=False)
+        result = _message_content(mock_message)
 
         assert isinstance(result, list)
         assert len(result) == 1
         assert isinstance(result[0], ImageUrl)
         assert result[0].url == "https://example.com/photo.jpg"
 
-    def test_get_actual_message_multiple_images(self):
+    def test_message_content_multiple_images(self):
         """Test message with multiple images."""
         from pydantic_ai import ImageUrl
 
@@ -159,7 +133,7 @@ class TestGetActualMessage:
         mock_attachment2.url = "https://example.com/image2.jpg"
         mock_message.attachments = [mock_attachment1, mock_attachment2]
 
-        result = _get_actual_message(mock_message, is_delayed_command=False)
+        result = _message_content(mock_message)
 
         assert isinstance(result, list)
         assert len(result) == 3
@@ -169,7 +143,7 @@ class TestGetActualMessage:
         assert isinstance(result[2], ImageUrl)
         assert result[2].url == "https://example.com/image2.jpg"
 
-    def test_get_actual_message_non_image_attachment(self):
+    def test_message_content_non_image_attachment(self):
         """Test message with non-image attachment (should be ignored)."""
         mock_message = Mock()
         mock_message.content = "Here's a PDF"
@@ -178,21 +152,104 @@ class TestGetActualMessage:
         mock_attachment.url = "https://example.com/document.pdf"
         mock_message.attachments = [mock_attachment]
 
-        result = _get_actual_message(mock_message, is_delayed_command=False)
+        result = _message_content(mock_message)
 
         # Non-image attachments should be ignored
         assert isinstance(result, list)
         assert len(result) == 1
         assert result[0] == "Here's a PDF"
 
-    def test_get_actual_message_empty(self):
+    def test_message_content_empty(self):
         """Test message with no content."""
         mock_message = Mock()
         mock_message.content = ""
         mock_message.attachments = []
 
-        result = _get_actual_message(mock_message, is_delayed_command=False)
+        result = _message_content(mock_message)
 
         # Empty message should return empty list
         assert isinstance(result, list)
         assert len(result) == 0
+
+
+class FakeThread:
+    """Records what the bot sends; message IDs count up from 100."""
+
+    id = 7
+
+    def __init__(self):
+        self.sent = []
+
+    async def send(self, text=None, **kwargs):
+        self.sent.append((text, kwargs))
+        return Mock(id=99 + len(self.sent))
+
+    @contextlib.asynccontextmanager
+    async def typing(self):
+        yield
+
+
+@pytest.mark.asyncio
+class TestRunJob:
+    """Test how a scheduled command is announced and executed."""
+
+    @pytest.fixture
+    def thread(self, monkeypatch):
+        thread = FakeThread()
+        monkeypatch.setattr(main, "bot", Mock(get_channel=lambda id_: thread))
+        monkeypatch.setattr(main, "store", Store(":memory:"))
+        return thread
+
+    @pytest.fixture
+    def runs(self, monkeypatch):
+        runs = []
+
+        async def fake_run(new_message, history, deps):
+            runs.append((new_message, history, deps))
+            answer = ModelResponse(parts=[TextPart("Zgaszone.")])
+            return "Zgaszone.", [answer], []
+
+        monkeypatch.setattr(main, "run_homar_with_history", fake_run)
+        return runs
+
+    job = Job("Zgaś światło", 0, 7, "guest", user_id="5", username="Ala")
+
+    async def test_runs_with_permissions_of_the_person_who_scheduled(
+        self, thread, runs
+    ):
+        await main._run_job(self.job, missed=False)
+        ((prompt, history, deps),) = runs
+        assert prompt == ["[Zaplanowane polecenie] Zgaś światło"]
+        assert history == []
+        assert deps.is_scheduled_run
+        assert (deps.user_type, deps.user_id) == (UserType.GUEST, "5")
+        assert [text for text, _ in thread.sent] == [
+            "⏰ <@5> Zgaś światło",
+            "Zgaszone.",
+        ]
+        # A later question in the thread sees what was done
+        assert main.store.runs([100])[100].reply_ids == [101]
+
+    async def test_announcement_cannot_ping_everyone(self, thread, runs):
+        await main._run_job(self.job, missed=False)
+        mentions = thread.sent[0][1]["allowed_mentions"]
+        assert mentions.everyone is False and mentions.roles is False
+
+    async def test_missed_command_is_only_reported(self, thread, runs):
+        await main._run_job(self.job, missed=True)
+        assert runs == []
+        assert "nie wykonałem: Zgaś światło" in thread.sent[0][0]
+
+    async def test_unreachable_discord_is_retried_and_deleted_thread_is_not(
+        self, thread, runs, monkeypatch
+    ):
+        async def fails(*args, **kwargs):
+            raise error
+
+        monkeypatch.setattr(thread, "send", fails)
+        error = OSError("no network")
+        with pytest.raises(DeliveryError):
+            await main._run_job(self.job, missed=False)
+        error = discord.NotFound(Mock(status=404, reason=""), "gone")
+        await main._run_job(self.job, missed=False)
+        assert runs == []

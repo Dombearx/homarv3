@@ -8,6 +8,7 @@ import warnings
 # discord.py 2.6.4+ handles Python 3.13+ via audioop-lts dependency
 warnings.filterwarnings("ignore", category=DeprecationWarning, module="discord.player")
 
+import aiohttp
 import discord
 from discord.ext import commands
 import httpx
@@ -19,12 +20,12 @@ from pydantic_ai import (
     DeferredToolRequests,
     UnexpectedModelBehavior,
     ImageUrl,
-    ModelRequest,
-    ModelResponse,
-    TextPart,
-    UserPromptPart,
+    ModelMessage,
 )
-from src.models.schemas import MyDeps
+from src.models.schemas import MyDeps, UserType
+from src.conversation import ThreadMessage, build_history, dump_run
+from src.scheduler import DeliveryError, Scheduler
+from src.store import Job, Store
 from src.agents_as_tools.image_generation_agent import (
     image_generation_agent,
     generate_image,
@@ -36,9 +37,6 @@ import platform
 
 logfire.configure(send_to_logfire=True)
 logfire.instrument_pydantic_ai()
-
-# Marker for delayed commands
-DELAYED_COMMAND_MARKER = "[DELAYED_COMMAND]"
 
 
 def in_wsl():
@@ -86,26 +84,6 @@ def _sanitize_thread_name(s: str, max_len: int = 30) -> str:
     return s[:max_len] or "discussion"
 
 
-async def _send_message_to_thread(message: str, thread_id: int):
-    """Send a message to a Discord thread by ID."""
-    try:
-        channel = bot.get_channel(thread_id)
-        if channel is None:
-            # Try to fetch the thread if not in cache
-            channel = await bot.fetch_channel(thread_id)
-
-        if channel and isinstance(channel, discord.Thread):
-            thread = channel
-            await thread.send(message)
-            logger.info(f"Sent delayed message to thread {thread_id}")
-        else:
-            logger.error(
-                f"Could not find thread {thread_id} or it's not a Thread object"
-            )
-    except Exception as e:
-        logger.error(f"Error sending message to thread {thread_id}: {e}")
-
-
 NOTIFICATION_CHANNEL_NAME = "powiadomienia"
 
 
@@ -126,15 +104,6 @@ async def _send_notification_to_channel(message: str) -> bool:
     return False
 
 
-def _extract_text_content(message: discord.Message, is_delayed_command: bool) -> str:
-    """Extract text content from message, handling delayed commands."""
-    if is_delayed_command:
-        actual_message = message.content[len(DELAYED_COMMAND_MARKER) :].strip()
-        logger.info(f"Processing delayed command: {actual_message}")
-        return actual_message
-    return message.content
-
-
 def _extract_image_attachments(message: discord.Message) -> list[ImageUrl]:
     """Extract image attachments from a Discord message."""
     images = []
@@ -144,85 +113,131 @@ def _extract_image_attachments(message: discord.Message) -> list[ImageUrl]:
     return images
 
 
-def _get_actual_message(message: discord.Message, is_delayed_command: bool) -> list:
-    """Extract the actual message content, removing delayed command marker if present.
-    Returns a list containing text and ImageUrl objects."""
-    content = []
-
-    text_content = _extract_text_content(message, is_delayed_command)
-    if text_content:
-        content.append(text_content)
-
-    images = _extract_image_attachments(message)
-    content.extend(images)
-
-    return content
-
-
-def _build_user_message_content(msg: discord.Message) -> list:
-    """Build content list with text and images for a user message."""
-    content = []
-    if msg.content:
-        content.append(msg.content)
-
-    images = _extract_image_attachments(msg)
-    content.extend(images)
-
-    return content
-
-
-def _create_user_message_request(content: list) -> ModelRequest:
-    """Create a ModelRequest for user message with the given content."""
-    return ModelRequest(parts=[UserPromptPart(content=content)])
+def _message_content(message: discord.Message) -> list:
+    """Text and images of a Discord message."""
+    text = [message.content] if message.content else []
+    return text + _extract_image_attachments(message)
 
 
 async def _get_thread_history(
-    thread: discord.Thread, exclude_message_id: int | None = None
-) -> list:
-    """Fetch message history from Discord thread and convert to ModelMessage format."""
-    # Fetch last 100 messages from thread
-    messages = []
-    async for msg in thread.history(limit=100):
-        # Skip system messages, include both user and bot messages
-        if msg.type != discord.MessageType.default:
-            continue
+    thread: discord.Thread, exclude_message_id: int, with_tools: bool
+) -> list[ModelMessage]:
+    """The last 100 messages of the thread, with the tools Homar used."""
+    messages = [
+        ThreadMessage(msg.id, msg.author.bot, _message_content(msg))
+        async for msg in thread.history(limit=100)
         # The message being answered is sent separately as the new prompt
-        if msg.id == exclude_message_id:
-            continue
-
-        # Create appropriate message type based on author
-        if msg.author.bot:
-            # Bot messages are ModelResponse with TextPart
-            messages.append(ModelResponse(parts=[TextPart(content=msg.content)]))
-        else:
-            # User messages are ModelRequest with UserPromptPart
-            content = _build_user_message_content(msg)
-            if content:
-                messages.append(_create_user_message_request(content))
-
-    # Reverse to get chronological order (oldest first)
-    result = list(reversed(messages))
+        if msg.type == discord.MessageType.default and msg.id != exclude_message_id
+    ]
+    messages.reverse()
     logger.info(
-        f"Fetched {len(result)} messages from thread {thread.id} ({thread.name})"
+        f"Fetched {len(messages)} messages from thread {thread.id} ({thread.name})"
+    )
+    return build_history(messages, store, with_tools)
+
+
+async def _respond(
+    thread: discord.abc.Messageable,
+    content: list,
+    history: list[ModelMessage],
+    deps: MyDeps,
+    trigger_message_id: int,
+) -> None:
+    """Run Homar and send the answer (or the error) to the thread."""
+    try:
+        async with thread.typing():
+            response, new_messages, images = await run_homar_with_history(
+                new_message=content, history=history, deps=deps
+            )
+            if isinstance(response, DeferredToolRequests):
+                # Only happens when no approval callback handled the request
+                response = (
+                    "Ta akcja wymaga zatwierdzenia, ale nie udało się o nie zapytać."
+                )
+
+            replies = [await thread.send(chunk) for chunk in _split_message(response)]
+            store.save_run(
+                trigger_message_id, dump_run(new_messages), [r.id for r in replies]
+            )
+
+            for image_path in images:
+                try:
+                    if os.path.exists(image_path):
+                        await thread.send(file=discord.File(image_path))
+                        logger.info(f"Sent image: {image_path}")
+                    else:
+                        logger.warning(f"Image file not found: {image_path}")
+                except Exception as img_error:
+                    logger.error(f"Failed to send image {image_path}: {img_error}")
+    except UnexpectedModelBehavior as e:
+        logger.error(f"Tool retry limit exceeded: {e} (cause: {e.__cause__})")
+        await _send_error(
+            thread,
+            "Nie udało mi się wykonać tej operacji pomimo kilku prób. Proszę spróbować "
+            "ponownie z innym sformułowaniem lub podać więcej szczegółów.",
+        )
+    except Exception as e:
+        logger.exception(f"Error processing message: {e}")
+        await _send_error(thread, f"Error getting response: {e}")
+
+
+async def _send_error(thread: discord.abc.Messageable, text: str) -> None:
+    try:
+        await thread.send(text[:2000])
+    except Exception as e:
+        logger.error(f"Failed to send error message: {e}")
+
+
+async def _run_job(job: Job, missed: bool) -> None:
+    """Announce a scheduled command in its thread and execute it for the person who set it."""
+    mention = f"<@{job.user_id}> " if job.user_id else ""
+    note = "Nie działałem o tej porze, więc nie wykonałem: " if missed else ""
+    try:
+        thread = bot.get_channel(job.thread_id) or await bot.fetch_channel(
+            job.thread_id
+        )
+        announcement = await thread.send(
+            f"⏰ {mention}{note}{job.command}"[:2000],
+            # The command is free text: it must not ping @everyone
+            allowed_mentions=discord.AllowedMentions(everyone=False, roles=False),
+        )
+    except discord.NotFound:
+        logger.warning(f"Thread of job {job.id} no longer exists")
+        return
+    except (discord.DiscordException, aiohttp.ClientError, OSError) as e:
+        raise DeliveryError(repr(e)) from e
+    if missed:
+        return
+
+    deps = MyDeps(
+        thread_id=job.thread_id,
+        send_notification_callback=_send_notification_to_channel,
+        store=store,
+        is_scheduled_run=True,
+        user_id=job.user_id,
+        username=job.username,
+        user_type=UserType(job.user_type),
+        approval_callback=lambda requests: request_approval(thread, requests),
+    )
+    # Commands are self-contained, so a daily one doesn't drag its whole thread along
+    await _respond(
+        thread, [f"[Zaplanowane polecenie] {job.command}"], [], deps, announcement.id
     )
 
-    return result
+
+store = Store()
+scheduler = Scheduler(store, _run_job)
 
 
 @bot.event
 async def on_ready():
     print(f"{bot.user} has connected to Discord!")
+    scheduler.start()
 
 
 @bot.event
 async def on_message(message: discord.Message):
-    # Check if this is a delayed command from the bot itself
-    is_delayed_command = message.author == bot.user and message.content.startswith(
-        DELAYED_COMMAND_MARKER
-    )
-
-    # Skip regular bot messages but allow delayed commands through
-    if message.author == bot.user and not is_delayed_command:
+    if message.author == bot.user:
         return
 
     # if the machine is not wsl and channel is testy - skip
@@ -262,72 +277,27 @@ async def on_message(message: discord.Message):
         except Exception:
             thread = message.channel
 
+    role_names = [r.name for r in getattr(message.author, "roles", [])]
+    user_type = get_user_type_from_discord_roles(role_names)
     try:
-        async with thread.typing():
-            # Extract the actual message content
-            actual_message = _get_actual_message(message, is_delayed_command)
-
-            # Fetch thread history from Discord instead of external database
-            thread_history = await _get_thread_history(thread, message.id)
-
-            # Create deps with thread context for delayed message support
-            username = message.author.display_name
-            discord_role_names = [r.name for r in getattr(message.author, "roles", [])]
-            deps = MyDeps(
-                thread_id=thread.id,
-                send_message_callback=_send_message_to_thread,
-                send_notification_callback=_send_notification_to_channel,
-                username=username,
-                user_type=get_user_type_from_discord_roles(discord_role_names),
-                approval_callback=lambda requests: request_approval(thread, requests),
-            )
-
-            (
-                response_message,
-                _,
-                generated_images,
-            ) = await run_homar_with_history(
-                new_message=actual_message, history=thread_history, deps=deps
-            )
-
-            if isinstance(response_message, DeferredToolRequests):
-                # Only happens when no approval callback handled the request
-                response_message = (
-                    "Ta akcja wymaga zatwierdzenia, ale nie udało się o nie zapytać."
-                )
-
-            # Send text response (Discord limits messages to 2000 characters)
-            for chunk in _split_message(response_message):
-                await thread.send(chunk)
-
-            # Send any generated images as attachments
-            if generated_images:
-                for image_path in generated_images:
-                    try:
-                        if os.path.exists(image_path):
-                            await thread.send(file=discord.File(image_path))
-                            logger.info(f"Sent image: {image_path}")
-                        else:
-                            logger.warning(f"Image file not found: {image_path}")
-                    except Exception as img_error:
-                        logger.error(f"Failed to send image {image_path}: {img_error}")
-    except UnexpectedModelBehavior as e:
-        # Handle case where tool retries are exhausted
-        logger.error(f"Tool retry limit exceeded: {e}")
-        try:
-            error_message = "Nie udało mi się wykonać tej operacji pomimo kilku prób. Proszę spróbować ponownie z innym sformułowaniem lub podać więcej szczegółów."
-            if e.__cause__:
-                # Include the underlying error context if available
-                logger.error(f"Underlying cause: {e.__cause__}")
-            await thread.send(error_message)
-        except Exception as send_error:
-            logger.error(f"Failed to send retry error message: {send_error}")
+        history = await _get_thread_history(
+            thread, message.id, with_tools=user_type != UserType.GUEST
+        )
     except Exception as e:
-        logger.error(f"Error processing message: {e}")
-        try:
-            await thread.send(f"Error getting response: {e}")
-        except Exception as send_error:
-            logger.error(f"Failed to send error message: {send_error}")
+        logger.exception(f"Could not read thread history: {e}")
+        await _send_error(thread, f"Error getting response: {e}")
+        return
+
+    deps = MyDeps(
+        thread_id=thread.id,
+        send_notification_callback=_send_notification_to_channel,
+        store=store,
+        user_id=str(message.author.id),
+        username=message.author.display_name,
+        user_type=user_type,
+        approval_callback=lambda requests: request_approval(thread, requests),
+    )
+    await _respond(thread, _message_content(message), history, deps, message.id)
 
 
 def run_discord_bot():

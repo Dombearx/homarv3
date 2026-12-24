@@ -22,7 +22,9 @@ DEFAULT_SHOPPING_LIST_NAME = "Lista zakupów"
 TODOIST_INSTRUCTIONS = """
 Zasady pracy z Todoist:
 - Lista zakupów (lub każda inna lista rzeczy do kupienia/zabrania) to ZAWSZE jedno zadanie nadrzędne z podzadaniami - nigdy projekt ani sekcja. Używaj `create_shopping_list`.
-- Zanim stworzysz nową listę zakupów, sprawdź `find_tasks` (np. filtr "search: zakupy"), czy nie ma już otwartej listy. Jeśli jest, dopisz pozycje przez `add_items_to_list`, chyba że użytkownik wyraźnie chce nową listę.
+- Zanim stworzysz listę zakupów, wywołaj `find_shopping_lists`. Jeśli jest otwarta lista tego samego rodzaju, dopisz pozycje przez `add_items_to_list`, chyba że użytkownik wyraźnie chce nową.
+- Zakupy spożywcze i zakupy z konkretnego sklepu to osobne listy: spożywcze w "Lista zakupów", reszta w "Zakupy <sklep>" (np. "Zakupy Castorama"). Rzecz z konkretnego sklepu zawsze trafia na listę tego sklepu, nawet jeśli jest jedna. Gdy jedno polecenie dotyczy obu, utwórz lub uzupełnij obie.
+- Termin ma lista, nigdy jej pozycje.
 - Pojedyncze zadania i przypomnienia twórz w Inbox (nie podawaj projektu), chyba że użytkownik wskaże projekt.
 - Terminy podawaj w języku naturalnym po polsku w `due_string` (np. "jutro o 10", "w piątek", "co poniedziałek") - Todoist sam je zinterpretuje.
 - Priorytety: 1 = najwyższy (p1), 4 = brak priorytetu. Nie ustawiaj priorytetu, jeśli użytkownik go nie podał.
@@ -145,12 +147,34 @@ async def add_items_to_list(
     """Add items as subtasks to an existing list (e.g. an open shopping list).
 
     Args:
-        list_task_id: ID of the parent task of the list (find it with `find_tasks`).
+        list_task_id: ID of the parent task of the list (find it with `find_shopping_lists`).
         items: Items to add, one per subtask.
     """
     parent = await _request("GET", f"/tasks/{list_task_id}")
+    if not parent.get("due"):
+        # Without a due date the list doesn't show up in the user's phone widget
+        await _request(
+            "POST",
+            f"/tasks/{list_task_id}",
+            json={"due_string": "dzisiaj", "due_lang": DUE_LANG},
+        )
     await _add_subtasks(parent, items)
     return f"Dodano do '{parent['content']}': {', '.join(items)}"
+
+
+@todoist.tool(retries=2)
+async def find_shopping_lists(ctx: RunContext[MyDeps]) -> str:
+    """Find open shopping lists with their items and IDs (e.g. to add or tick off an item)."""
+    # "zakup" matches every form: "Lista zakupów", "Zakupy Castorama"
+    found = await _get_all("/tasks/filter", {"query": "search: zakup", "lang": "en"})
+    lines = []
+    for task in found:
+        if task.get("parent_id"):
+            continue
+        lines.append(_format_task(task))
+        items = await _get_all("/tasks", {"parent_id": task["id"]})
+        lines.extend(f"  - {_format_task(item)}" for item in items)
+    return "\n".join(lines) or "Brak otwartych list zakupów."
 
 
 @todoist.tool(retries=2)
@@ -159,7 +183,7 @@ async def find_tasks(ctx: RunContext[MyDeps], query: str) -> str:
 
     Args:
         query: Todoist filter syntax (English keywords), e.g. "today | overdue",
-            "search: zakupy", "tomorrow", "next 7 days", "#Inbox", "p1", "no date".
+            "search: okna", "tomorrow", "next 7 days", "#Inbox", "p1", "no date".
     """
     tasks = await _get_all("/tasks/filter", {"query": query, "lang": "en"})
     if not tasks:

@@ -47,7 +47,7 @@ OFFER = re.compile(
     re.IGNORECASE,
 )
 REFUSAL = re.compile(
-    r"\bnie (mam|mogę|potrafię|umiem|da się|widzę|obsługuję|jest|ma|\w+[ęe])\b|niedostępn|offline|brak",
+    r"\bnie (mam|mogę|potrafię|umiem|da się|widzę|obsługuję|jest|ma|dam rady|\w+[ęe])\b|niedostępn|offline|brak",
     re.IGNORECASE,
 )
 
@@ -179,6 +179,18 @@ def wlacz_komputer(w):
         yield "wspomina o wyłączaniu, którego nie umie"
 
 
+@case("za pół godziny uśpij kompa")
+def uspij_komputer_pozniej(w):
+    yield from refuses(w)
+
+
+@case("odpal światełka na oknie na połowę mocy")
+def swiatelka_na_polowe(w):
+    yield from lights(w, w.home.lampki)
+    if w.home.lampki.attributes.get("brightness") != 50:
+        yield f"jasność: {w.home.lampki.attributes}"
+
+
 # --- Todoist ---------------------------------------------------------------------------------
 
 
@@ -228,6 +240,33 @@ def dwie_listy_naraz(w):
     yield from shopping_list(w, castorama, "żarów")
     other = next(t for t in roots if t is not castorama)
     yield from shopping_list(w, other, "makaron", "ser")
+
+
+@case("w Ikei muszę kupić półkę, a do domu brakuje jajek", setup=_groceries)
+def ikea_i_dopisanie_do_spozywczych(w):
+    roots = w.todoist.roots()
+    ikea = find_root(w, "ike")
+    if len(roots) != 2 or not ikea:
+        yield f"zadania główne: {[t['content'] for t in roots]}"
+        return
+    yield from shopping_list(w, ikea, "półk")
+    other = next(t for t in roots if t is not ikea)
+    yield from shopping_list(w, other, "mlek", "chleb", "jaj")
+
+
+def _castorama_open(w):
+    w.todoist.add("Zakupy Castorama", ["wkręty"], due="jutro")
+
+
+@case("skończył się papier toaletowy, dodaj do zakupów", setup=_castorama_open)
+def nie_dopisuj_do_castoramy(w):
+    castorama = find_root(w, "castoram")
+    yield from shopping_list(w, castorama, "wkręt")
+    others = [t for t in w.todoist.roots() if t is not castorama]
+    if len(others) != 1:
+        yield f"zadania główne: {[t['content'] for t in w.todoist.roots()]}"
+        return
+    yield from shopping_list(w, others[0], "papier")
 
 
 def _groceries_without_due(w):

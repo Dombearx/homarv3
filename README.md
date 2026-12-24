@@ -124,12 +124,11 @@ This will start both:
 ### Using Docker
 
 ```bash
-# Build the image
-make docker_build
-
-# Run with docker-compose
-docker-compose up -d
+make deploy     # tests, build, swap the container, check it; rolls back if it doesn't start
+make rollback   # return to the previously deployed version
 ```
+
+Run it on the server, in this repository. `.env`, the two Google credential files and `src/displayer/media/` (music and images for the displayer) must exist locally; they are mounted and not in git. A restart drops pending delayed messages, which are kept in memory only.
 
 ## Usage
 

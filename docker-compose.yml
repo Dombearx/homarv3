@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   homarv3:
     image: homarv3
@@ -15,3 +13,5 @@ services:
       - /home/domin/.ssh/marvin_deploy_key:/app/deploy_key:ro
       - ./gcp-oauth.keys.json:/app/gcp-oauth.keys.json:ro
       - ./mcp-google-calendar-token.json:/app/mcp-google-calendar-token.json
+      # Music and images for the displayer; not in git. Generated images are saved here too.
+      - ./src/displayer/media:/app/src/displayer/media

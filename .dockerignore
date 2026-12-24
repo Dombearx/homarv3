@@ -53,3 +53,7 @@ images/
 *.temp
 *~
 
+# Mounted at runtime
+src/displayer/media/
+gcp-oauth.keys.json
+mcp-google-calendar-token.json

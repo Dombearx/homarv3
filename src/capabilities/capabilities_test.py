@@ -109,6 +109,18 @@ class TestTodoistShoppingList:
             "project_id": "proj1",
         }
 
+    @pytest.mark.asyncio
+    async def test_adding_to_a_list_without_due_date_sets_it(self):
+        parent = {"id": "p1", "project_id": "inbox", "content": "Lista zakupów"}
+        request = AsyncMock(side_effect=[parent, parent, {}])
+
+        with patch.object(todoist_module, "_request", request):
+            await todoist_module.add_items_to_list(None, "p1", ["kawa"])
+
+        _, due_call, item_call = request.await_args_list
+        assert due_call.kwargs["json"] == {"due_string": "dzisiaj", "due_lang": "pl"}
+        assert "due_string" not in item_call.kwargs["json"]
+
 
 class TestOptionalToolset:
     @pytest.mark.asyncio
@@ -127,3 +139,30 @@ class TestOptionalToolset:
         result = await agent.run("hej")
 
         assert result.output == "still alive"
+
+
+class TestHomeAssistantToolNames:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("prefix", ["", "intent__"])
+    async def test_model_sees_and_calls_short_names(self, prefix):
+        from pydantic_ai import Agent, FunctionToolset
+
+        from src.capabilities.home_assistant import ShortNamesToolset
+
+        called = []
+        toolset = FunctionToolset()
+        toolset.add_function(
+            lambda name: called.append(name) or "ok",
+            takes_ctx=False,
+            name=f"{prefix}HassTurnOn",
+        )
+
+        def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            assert [t.name for t in info.function_tools] == ["HassTurnOn"]
+            if len(messages) > 1:
+                return ModelResponse(parts=[TextPart("done")])
+            return ModelResponse(parts=[ToolCallPart("HassTurnOn", {"name": "Lampki"})])
+
+        agent = Agent(FunctionModel(model), toolsets=[ShortNamesToolset(toolset)])
+        assert (await agent.run("włącz lampki")).output == "done"
+        assert called == ["Lampki"]

@@ -52,3 +52,6 @@ data/
 
 # other code
 src/displayer/media/*
+
+# Eval transcripts
+evals/results/

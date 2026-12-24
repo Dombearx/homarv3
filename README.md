@@ -185,3 +185,15 @@ async def my_new_tool(ctx: RunContext[MyDeps], parameter: str) -> str:
 ## License
 
 MIT License - see LICENSE file for details.
+
+## Evals (real LLM, fake home)
+
+`evals/` runs Homar's real prompt and Todoist tools with a real model against an in-memory Home Assistant and Todoist, and checks the final state. Production services are never contacted. The model runs through the Claude Agent SDK on your own Claude Code login.
+
+```bash
+make eval_install                                        # once
+make eval ARGS="--model haiku --trials 3"                # haiku, sonnet, opus
+make eval ARGS="--case lista"                            # only matching cases
+```
+
+Differences from production: all capabilities are loaded upfront, and only Home Assistant and Todoist are available. Add new cases in `evals/cases.py`.

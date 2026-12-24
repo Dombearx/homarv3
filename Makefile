@@ -1,4 +1,4 @@
-.PHONY: run format test docker_build docker_save manage_remote deploy google_auth
+.PHONY: run format test docker_build docker_save manage_remote deploy google_auth eval_install eval
 
 run:
 	poetry run python main.py
@@ -8,6 +8,14 @@ format:
 
 test:
 	poetry run pytest
+
+# Real-LLM evals on your own Claude Code login, against a fake home and Todoist.
+# Example: make eval ARGS="--model sonnet --trials 3 --case lista"
+eval_install:
+	uv pip install --python .venv/bin/python -r evals/requirements.txt
+
+eval:
+	.venv/bin/python -m evals.run $(ARGS)
 
 docker_build:
 	docker system prune -f

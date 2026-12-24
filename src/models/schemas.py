@@ -8,6 +8,8 @@ from typing import Any
 from pydantic import BaseModel, Field
 from pydantic_ai import ModelMessage
 
+from src.store import Store
+
 
 class Role(StrEnum):
     """Role model."""
@@ -25,7 +27,7 @@ class UserType(StrEnum):
 
 
 # Capabilities (by id) accessible to Guest users (restricted accounts)
-GUEST_ALLOWED_CAPABILITIES: set[str] = {"home_assistant"}
+GUEST_ALLOWED_CAPABILITIES: set[str] = {"home_assistant", "scheduling"}
 
 # Discord role name → UserType mapping (case-insensitive).
 # The first match in priority order (ADMIN > DEFAULT > GUEST) wins.
@@ -70,11 +72,15 @@ class MyDeps:
 
     mode: str = "direct"
     thread_id: int | None = None
-    send_message_callback: Any | None = None
+    # Scheduled commands and memories; None disables both
+    store: Store | None = None
+    # A command run by the scheduler, not written just now by the user
+    is_scheduled_run: bool = False
     send_notification_callback: Any | None = None
     generated_images: list[str] | None = (
         None  # List of image file paths generated during run
     )
+    user_id: str | None = None
     username: str | None = None
     user_type: UserType = UserType.DEFAULT
     # async (DeferredToolRequests) -> DeferredToolResults; asks the user to approve tool calls

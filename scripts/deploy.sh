@@ -36,6 +36,7 @@ if [[ "${1:-}" == "--rollback" ]]; then
     exit 0
 fi
 
+mkdir -p data
 # Docker would silently create directories in place of missing mounted files
 for file in .env gcp-oauth.keys.json mcp-google-calendar-token.json src/displayer/media/images; do
     [[ -e "$file" ]] || { echo "Missing $file"; exit 1; }

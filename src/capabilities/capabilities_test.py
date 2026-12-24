@@ -16,10 +16,15 @@ todoist_module = importlib.import_module("src.capabilities.todoist")
 
 
 class TestDomainCapabilities:
-    def test_all_domain_capabilities_are_deferred_with_description(self):
-        for capability in DOMAIN_CAPABILITIES:
-            assert capability.defer_loading, capability.id
-            assert capability.description, capability.id
+    def test_rarely_used_capabilities_are_loaded_on_demand(self):
+        deferred = {c.id for c in DOMAIN_CAPABILITIES if c.defer_loading}
+        assert deferred == {
+            "google_calendar",
+            "grocy",
+            "image_generation",
+            "humblebundle",
+        }
+        assert all(c.description for c in DOMAIN_CAPABILITIES if c.defer_loading)
 
     def test_capability_ids_are_unique(self):
         ids = [c.id for c in DOMAIN_CAPABILITIES]
@@ -27,42 +32,30 @@ class TestDomainCapabilities:
 
 
 class TestProgressiveDisclosure:
-    """Domain tools stay hidden until the model loads their capability."""
-
     @pytest.mark.asyncio
-    async def test_todoist_tools_appear_only_after_load(self):
+    async def test_only_deferred_tools_wait_for_load(self):
         seen_tool_names: list[set[str]] = []
 
         def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
             seen_tool_names.append({t.name for t in info.function_tools})
             if len(seen_tool_names) == 1:
-                return ModelResponse(
-                    parts=[
-                        ToolCallPart(
-                            tool_name="load_capability", args={"id": "todoist"}
-                        )
-                    ]
-                )
+                call = ToolCallPart("load_capability", {"id": "image_generation"})
+                return ModelResponse(parts=[call])
             return ModelResponse(parts=[TextPart("ok")])
 
         deps = MyDeps(user_type=UserType.DEFAULT)
-        # Only Todoist: the other capabilities would connect to real services.
-        capabilities = [
-            c for c in _capabilities_for(deps) if c.id in ("todoist", "maintenance")
-        ]
-        result = await homar.run(
-            "dodaj mleko do listy zakupów",
+        # Without the capabilities that would connect to real services
+        offline = {"todoist", "scheduling", "image_generation"}
+        await homar.run(
+            "narysuj kota",
             deps=deps,
             model=FunctionModel(model),
-            capabilities=capabilities,
+            capabilities=[c for c in _capabilities_for(deps) if c.id in offline],
         )
 
-        assert result.output == "ok"
         first, second = seen_tool_names
-        assert "load_capability" in first
-        assert "create_shopping_list" not in first
-        assert "send_delayed_message" in first
-        assert "create_shopping_list" in second
+        assert {"create_shopping_list", "schedule_once"} <= first
+        assert second - first
 
 
 class TestTodoistShoppingList:

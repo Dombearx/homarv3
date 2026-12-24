@@ -10,32 +10,39 @@ A Polish-speaking home assistant Discord bot powered by PydanticAI, with integra
 - **Google Calendar Integration**: Manage calendar events, appointments, and meetings
 - **HumbleBundle Integration**: Check available game, book, and software bundles from HumbleBundle.com
 - **Image Generation**: Generate RPG scene images
-- **Delayed Message Tool**: Schedule commands to be executed after a specified delay (see [docs/DELAYED_MESSAGES.md](docs/DELAYED_MESSAGES.md))
-- **Conversation History**: Maintains context within Discord threads
-- **On-Demand Capabilities**: One agent sees a short catalog of capabilities (Home Assistant, Todoist, Calendar, Grocy, images, HumbleBundle) and loads a capability's instructions and tools only when a request needs it (pydantic-ai v2 `defer_loading`)
+- **Scheduled Commands**: One-off ("za godzinę") and recurring ("codziennie o 22") commands that survive restarts
+- **Memory**: Lasting facts about the household and each person, added and removed by asking
+- **Web Search**: Done by a separate agent without access to the home, so web pages can't control it
+- **Conversation History**: Discord threads, together with the tools Homar used in them
+- **On-Demand Capabilities**: One agent always has Home Assistant, Todoist, scheduling, memory and web search; Calendar, Grocy, images and HumbleBundle are in a short catalog and loaded only when needed (pydantic-ai v2 `defer_loading`)
 
 ## Project Structure
 
 ```
 homarv3/
 ├── src/
-│   ├── capabilities/            # On-demand capabilities (instructions + tools per domain)
+│   ├── capabilities/            # Instructions + tools per domain
 │   │   ├── home_assistant.py    # Home Assistant MCP + live device state
 │   │   ├── todoist.py           # Todoist API v1 tools (shopping lists as task + subtasks)
+│   │   ├── scheduling.py        # Scheduled and recurring commands
+│   │   ├── memory.py            # Remembered facts
+│   │   ├── web_search.py        # Web search by a separate agent
 │   │   ├── google_calendar.py   # Google Calendar MCP (npx @cocal/google-calendar-mcp)
 │   │   ├── grocy.py             # Grocy stock management
 │   │   ├── image_generation.py  # Image generation via RunPod
 │   │   └── humblebundle.py      # HumbleBundle deals
 │   ├── agents_as_tools/         # Image prompt-writing agent, RPG prompts, ComfyUI workflow
 │   ├── integrations/            # HumbleBundle scraping helpers
-│   ├── delayed_message_scheduler.py  # Delayed message scheduling
+│   ├── scheduler.py             # Runs scheduled commands when due
+│   ├── store.py                 # SQLite: scheduled commands, memories, past runs
+│   ├── conversation.py          # Thread history with tool calls
+│   ├── llm.py                   # Model setup
 │   ├── displayer/               # FastAPI image viewer service
 │   ├── grocy_mcp/              # Grocy API functions
 │   ├── homar.py                # Main Homar agent
 │   └── models/
 │       └── schemas.py          # Pydantic models
 ├── docs/
-│   └── DELAYED_MESSAGES.md     # Delayed message tool documentation
 ├── main.py                     # Discord bot entry point
 ├── pyproject.toml              # Poetry configuration
 └── Dockerfile                  # Docker configuration
@@ -128,7 +135,7 @@ make deploy     # tests, build, swap the container, check it; rolls back if it d
 make rollback   # return to the previously deployed version
 ```
 
-Run it on the server, in this repository. `.env`, the two Google credential files and `src/displayer/media/` (music and images for the displayer) must exist locally; they are mounted and not in git. A restart drops pending delayed messages, which are kept in memory only.
+Run it on the server, in this repository. `.env`, the two Google credential files and `src/displayer/media/` (music and images for the displayer) must exist locally; they are mounted and not in git. Scheduled commands, memories and past runs are in `data/homar.db`, also mounted and not in git. A command that is more than 15 minutes late (Homar was down) is reported instead of executed.
 
 ## Usage
 
@@ -139,10 +146,10 @@ The bot responds to messages in Discord channels and threads. It supports:
 3. **Task management**: "Dodaj mleko do listy zakupów" (Add milk to shopping list)
 4. **Calendar management**: "Co mam w kalendarzu jutro?" (What's on my calendar tomorrow?)
 5. **HumbleBundle deals**: "Pokaż aktualne bundle na HumbleBundle" (Show current HumbleBundle deals)
-6. **Delayed actions**: "Wyłącz światło za godzinę" (Turn off light in 1 hour)
-7. **RPG image generation**: In #rpg or #rpg2 channels
-
-For more details on the delayed message feature, see [docs/DELAYED_MESSAGES.md](docs/DELAYED_MESSAGES.md).
+6. **Scheduled actions**: "Wyłącz światło za godzinę", "Codziennie o 22 gaś światła", "Co masz zaplanowane?"
+7. **Memory**: "Zapamiętaj, że wkręty kupujemy w Castoramie", "Co o mnie pamiętasz?"
+8. **Web search**: "Do której jest dziś otwarta Castorama?"
+9. **RPG image generation**: In #rpg or #rpg2 channels
 
 ## Development
 

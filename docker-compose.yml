@@ -15,3 +15,5 @@ services:
       - ./mcp-google-calendar-token.json:/app/mcp-google-calendar-token.json
       # Music and images for the displayer; not in git. Generated images are saved here too.
       - ./src/displayer/media:/app/src/displayer/media
+      # Scheduled commands, memories and past runs (SQLite)
+      - ./data:/app/data

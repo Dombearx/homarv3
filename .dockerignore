@@ -57,3 +57,6 @@ images/
 src/displayer/media/
 gcp-oauth.keys.json
 mcp-google-calendar-token.json
+
+# Homar's database, mounted at run time
+data/
